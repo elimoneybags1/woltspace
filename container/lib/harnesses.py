@@ -761,12 +761,6 @@ HARNESSES: dict[str, dict] = {
             {"id": "haiku", "label": "Haiku"},
             # `claude --model fable` alias verified live (2026-07-16)
             {"id": "fable", "label": "Fable"},
-            # Gateway catalog ids served by the local LiteLLM bridge. Picked
-            # when a claude wolt runs through the gateway instead of
-            # anthropic.com (see wclaude env passthrough + auth_env).
-            {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (gateway)"},
-            {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (gateway)"},
-            {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (gateway)"},
         ],
         # how a skill is invoked inside a prompt
         "skill_invoke": "/{name}",
@@ -784,13 +778,6 @@ HARNESSES: dict[str, dict] = {
         "paste_settle": 0.5,
         # where its session files live, under a wolt (or natively the owner's home)
         "session_files": (".claude/projects", ".claude-state/projects"),
-        # Claude Code talks to the lodge's LiteLLM gateway instead of
-        # anthropic.com when the lodge passes ANTHROPIC_BASE_URL and
-        # ANTHROPIC_AUTH_TOKEN through the session environment
-        # (WOLTSPACE_CLAUDE_ENV_PASSTHROUGH in the lodge .env, off by default).
-        # These env names are what `wclaude` allows through. Never written into
-        # config files — they reach claude through the process environment only.
-        "auth_env": ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"),
     },
     "codex": {
         "wrapper": WCODEX,
