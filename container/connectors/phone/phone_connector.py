@@ -2563,7 +2563,14 @@ async def main() -> None:
     at = page_socket()
     at.unlink(missing_ok=True)  # left by a run that was killed
     server = PageServer(str(at), Page)
-    os.chmod(at, 0o600)
+    # chmod is meaningless on a unix socket and fails (EINVAL) on filesystems
+    # that cannot chmod a socket inode (e.g. virtiofs/9p from macOS). A socket
+    # is reachable only by its creator's uid anyway, so skip it rather than
+    # crash the connector and leave the Lodge page unserved.
+    try:
+        os.chmod(at, 0o600)
+    except OSError:
+        pass
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("the Lodge page: %s (built page from %s)", at, DIST)
     CLIENT = connector_client.Client(NAME, on_say=on_say, on_edit=on_edit, on_ack=on_ack, on_send=on_send)
