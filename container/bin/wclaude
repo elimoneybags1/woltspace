@@ -5,6 +5,14 @@
 # This gives each wolt its own .claude/ config (settings, skills, sessions, history).
 # Credentials are copied from shared on first run (not symlinked — Claude Code
 # replaces files atomically on re-auth, which breaks symlinks).
+#
+# Env passthrough (off by default): when WOLTSPACE_CLAUDE_ENV_PASSTHROUGH names
+# comma-separated secret names (e.g. ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN,
+# DISABLE_TELEMETRY), each name that is set in the launching shell's environment
+# is exported into the claude process. Only names in the allowlist may pass
+# through — anything else is refused, never silently dropped. This mirrors
+# whermes' WOLTSPACE_HERMES_ENV_PASSTHROUGH. Fullmoney-specific values live in
+# the lodge .env as bare keys resolved at docker run time, never in git.
 
 if [ "${WOLTSPACE_ISOLATION:-external}" = "host" ]; then
     # Native mode inherits the user's real HOME and harness authentication.
@@ -26,6 +34,28 @@ if [ -n "$WOLTSPACE_HOME_DIR" ] && [ -d "$WOLTSPACE_HOME_DIR/.claude" ]; then
     if [ ! -e "$WOLT_CREDS" ] && [ -f "$SHARED_CREDS" ]; then
         cp "$SHARED_CREDS" "$WOLT_CREDS"
     fi
+fi
+
+# Env passthrough for Claude Code — allowlisted names only, off by default.
+PASSTHROUGH="${WOLTSPACE_CLAUDE_ENV_PASSTHROUGH:-}"
+if [ -n "$PASSTHROUGH" ]; then
+    IFS=',' read -ra _names <<< "$PASSTHROUGH"
+    for _name in "${_names[@]}"; do
+        _name="${_name#"${_name%%[![:space:]]*}"}"   # ltrim
+        _name="${_name%"${_name##*[![:space:]]*}"}"   # rtrim
+        [ -n "$_name" ] || continue
+        case "$_name" in
+            ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_MODEL|DISABLE_TELEMETRY|CLAUDE_CODE_ENABLE_TELEMETRY)
+                if [ -n "${!_name:-}" ]; then
+                    export "$_name=${!_name}"
+                fi
+                ;;
+            *)
+                echo "wclaude: refusing to pass through secret '$_name' (not in allowlist)" >&2
+                exit 1
+                ;;
+        esac
+    done
 fi
 
 trust-dir "$(pwd)" 2>/dev/null
