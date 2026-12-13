@@ -1601,8 +1601,10 @@ class TestResolveModel:
         assert resolve_model("opencode", "raccoon", None) == "openai/gpt-4o"
         assert resolve_model("pi", "raccoon", None) == \
             "openrouter/anthropic/claude-sonnet-5.5"
-        assert resolve_model("hermes", "otter", None) == \
-            "openrouter/anthropic/claude-haiku-5.5"
+        # Hermes now defaults to gateway tiers.
+        assert resolve_model("hermes", "raccoon", None) == "tier-auto"
+        assert resolve_model("hermes", "otter", None) == "tier-simple"
+        assert resolve_model("hermes", "beaver", None) == "tier-work"
 
     def test_pi_honors_explicit_openrouter_pin(self):
         model = "openrouter/deepseek/deepseek-v4.1-flash"

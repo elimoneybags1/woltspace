@@ -337,3 +337,127 @@ def test_wagy_sessions_starting_together_never_link_inside_the_mount(tmp_path):
     assert list((mount / "antigravity-config").iterdir()) == []
     for home in homes:
         assert os.readlink(home / ".gemini") == str(mount)
+
+
+# --- Hermes config layering (WOLTSPACE_HERMES_BASE / MODEL / PASSTHROUGH) ---
+
+def _write_fake_hermes(fake_bin):
+    fake_bin.mkdir()
+    probe = fake_bin / "hermes"
+    probe.write_text(
+        "#!/bin/sh\n"
+        "printf 'ARGS=%s\\n' \"$*\"\n"
+    )
+    probe.chmod(0o755)
+    return probe
+
+
+def _whermes_env(tmp_path, wolt_home, **extra):
+    env = {
+        **os.environ,
+        "PATH": str(tmp_path / "bin") + os.pathsep + os.environ.get("PATH", ""),
+        "WOLTSPACE_ISOLATION": "host",
+        "WOLTSPACE_WOLT_HOME": str(wolt_home),
+    }
+    env.update(extra)
+    return env
+
+
+def test_hermes_no_base_layer_is_identical_to_upstream(tmp_path):
+    fake_bin = tmp_path / "bin"
+    _write_fake_hermes(fake_bin)
+    wolt_home = tmp_path / "wolt"
+    (wolt_home / ".claude" / "skills").mkdir(parents=True)
+    env = _whermes_env(tmp_path, wolt_home)
+    subprocess.run(
+        [str(ROOT / "container" / "bin" / "whermes"), "chat", "--yolo"],
+        env=env, cwd=wolt_home, capture_output=True, text=True, check=True,
+    )
+    config = (wolt_home / ".hermes" / "config.yaml").read_text()
+    # woltspace's own keys only; no model.default, no provider block.
+    assert "external_dirs:" in config
+    assert "memory_enabled: false" in config
+    assert "busy_input_mode: queue" in config
+    assert "model:" not in config
+    assert "provider:" not in config
+
+
+def test_hermes_base_layer_merged_with_wolt_keys_on_top(tmp_path):
+    fake_bin = tmp_path / "bin"
+    _write_fake_hermes(fake_bin)
+    wolt_home = tmp_path / "wolt"
+    (wolt_home / ".claude" / "skills").mkdir(parents=True)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.yaml").write_text(
+        "model:\n  default: tier-auto\n  streaming: true\nproviders:\n  litellm:\n    model: tier-auto\n    api_key: ${LITELLM_MASTER_KEY}\n    base_url: http://127.0.0.1:4000/v1\n"
+    )
+    env = _whermes_env(
+        tmp_path, wolt_home,
+        WOLTSPACE_HERMES_BASE=str(base),
+        LITELLM_MASTER_KEY="sk-live-secret",
+        WOLTSPACE_HERMES_ENV_PASSTHROUGH="LITELLM_MASTER_KEY",
+    )
+    subprocess.run(
+        [str(ROOT / "container" / "bin" / "whermes"), "chat", "--yolo"],
+        env=env, cwd=wolt_home, capture_output=True, text=True, check=True,
+    )
+    config = (wolt_home / ".hermes" / "config.yaml").read_text()
+    # Base keys present...
+    assert "streaming: true" in config
+    assert "providers:" in config
+    assert "litellm:" in config
+    # ...woltspace's own keys present...
+    assert "external_dirs:" in config
+    assert "memory_enabled: false" in config
+    # ...and woltspace wins on conflict (streaming overridden? no—woltspace has
+    # no streaming key, so base survives; model.default comes from base here).
+    assert "default: tier-auto" in config
+    # Secret never written into the file.
+    assert "sk-live-secret" not in config
+    # But it is in the environment passed to hermes (probe prints ARGS only,
+    # so we verify via the wrapper not writing it; assert file cleanliness).
+    assert sorted(p.name for p in (wolt_home / ".hermes").iterdir()) == [
+        "SOUL.md", "config.yaml",
+    ]
+
+
+def test_hermes_model_override_wins_over_base(tmp_path):
+    fake_bin = tmp_path / "bin"
+    _write_fake_hermes(fake_bin)
+    wolt_home = tmp_path / "wolt"
+    (wolt_home / ".claude" / "skills").mkdir(parents=True)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.yaml").write_text(
+        "model:\n  default: tier-auto\n"
+    )
+    env = _whermes_env(
+        tmp_path, wolt_home,
+        WOLTSPACE_HERMES_BASE=str(base),
+        WOLTSPACE_HERMES_MODEL="tier-work",
+    )
+    subprocess.run(
+        [str(ROOT / "container" / "bin" / "whermes"), "chat", "--yolo"],
+        env=env, cwd=wolt_home, capture_output=True, text=True, check=True,
+    )
+    config = (wolt_home / ".hermes" / "config.yaml").read_text()
+    assert "default: tier-work" in config
+
+
+def test_hermes_env_passthrough_only_allowlisted_names(tmp_path):
+    fake_bin = tmp_path / "bin"
+    _write_fake_hermes(fake_bin)
+    wolt_home = tmp_path / "wolt"
+    (wolt_home / ".claude" / "skills").mkdir(parents=True)
+    env = _whermes_env(
+        tmp_path, wolt_home,
+        WOLTSPACE_HERMES_ENV_PASSTHROUGH="BOGUS_SECRET",
+        BOGUS_SECRET="should-not-be-exported",
+    )
+    result = subprocess.run(
+        [str(ROOT / "container" / "bin" / "whermes"), "chat", "--yolo"],
+        env=env, cwd=wolt_home, capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "refusing to pass through secret" in result.stderr

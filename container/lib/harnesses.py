@@ -708,6 +708,30 @@ OPENROUTER_MODEL_CATALOG = [
     {"id": "openrouter/anthropic/claude-opus-5.5", "label": "Claude Opus 5.5"},
 ]
 
+# LiteLLM/Portkey gateway tiers and catalog model ids the Hermes harness may
+# be pinned to. These are names the gateway itself knows (tier-*, plus the
+# Claude models served by the local bridge); woltspace never needs an
+# OpenRouter key for them.
+GATEWAY_TIER_MODELS = {
+    "raccoon": "tier-auto",
+    "beaver": "tier-work",
+    "otter": "tier-simple",
+    "rodent": "tier-auto",
+    "wolf": "tier-work",
+}
+GATEWAY_MODEL_CATALOG = [
+    {"id": "tier-auto", "label": "tier-auto (gateway conversation router)"},
+    {"id": "tier-work", "label": "tier-work (gateway subagents router)"},
+    {"id": "tier-simple", "label": "tier-simple"},
+    {"id": "tier-medium", "label": "tier-medium"},
+    {"id": "tier-complex", "label": "tier-complex"},
+    {"id": "tier-reasoning", "label": "tier-reasoning"},
+    {"id": "tier-claude", "label": "tier-claude"},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (gateway)"},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (gateway)"},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (gateway)"},
+]
+
 
 HARNESSES: dict[str, dict] = {
     "claude": {
@@ -950,9 +974,19 @@ HARNESSES: dict[str, dict] = {
         "instructions_file": "AGENTS.md",
         "auth_file": ".hermes/auth.json",
         # Every wolt runs on its own Hermes home, so a host login never reaches
-        # it: the lodge environment's provider key is its auth. OpenRouter only,
-        # matching model_prefixes.
-        "auth_env": ("OPENROUTER_API_KEY",),
+        # it: the lodge environment's provider key is its auth. Hermes talks to
+        # Eli's local LiteLLM/Portkey gateway (tier-auto, tier-work, ...), so
+        # the key it needs is LITELLM_MASTER_KEY, passed through by whermes
+        # (WOLTSPACE_HERMES_ENV_PASSTHROUGH) — never written into config.yaml.
+        "auth_env": ("LITELLM_MASTER_KEY",),
+        # Freeform pins: any bare tier name (tier-auto, tier-work, ...), any
+        # catalog model id (claude-sonnet-5-5, ...), or an openrouter/ vendor
+        # id. The prefix list bounds freeform picks; named Claude models are
+        # served by the local Claude bridge on the Max allowance.
+        "freeform_model": True,
+        "model_prefixes": ("openrouter/", "tier-", "claude-"),
+        "models": GATEWAY_TIER_MODELS,
+        "model_catalog": GATEWAY_MODEL_CATALOG,
         "preset_session_id": False,
         "discover_session_id": _hermes_discover_session_id,
         # Benched on 0.19.0: a bracketed paste arrives as one message (an

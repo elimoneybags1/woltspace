@@ -5,11 +5,11 @@
 # too. Hermes keeps a persona file, its own memory, sessions and settings in
 # that home, so a shared ~/.hermes would hand every wolt the same "You are
 # Hermes Agent" persona and one memory across wolts. Provider credentials are
-# NOT copied in: sessions get provider keys (OPENROUTER_API_KEY, ...) from the
+# NOT copied in: sessions get provider keys (LITELLM_MASTER_KEY, ...) from the
 # lodge environment, the same way opencode and Pi do.
 #
 # Benched against hermes-agent 0.19.0.
-
+#
 # A launch with a native inbox attempt runs hermes against the session's own backend
 # (native/launch.py); any other launch runs hermes itself, as before.
 run_engine() {
@@ -20,7 +20,7 @@ run_engine() {
     exec hermes "$@"
 }
 
-WOLTSPACE_HOME_DIR="${WOLTSPACE_WOLT_HOME:-$(echo "$PWD" | sed -n 's|\(/workspace/wolts/[^/]*\).*|\1|p')}"
+WOLTSPACE_HOME_DIR="${WOLTSPACE_WOLT_HOME:-$(echo "$PWD" | sed -n 's|\\(/workspace/wolts/[^/]*\\).*|\\1|p')}"
 if [ -n "$WOLTSPACE_HOME_DIR" ] && [ -d "$WOLTSPACE_HOME_DIR" ]; then
     if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ]; then
         # Container mode: the whole HOME is per wolt, like every other harness.
@@ -29,21 +29,34 @@ if [ -n "$WOLTSPACE_HOME_DIR" ] && [ -d "$WOLTSPACE_HOME_DIR" ]; then
     export HERMES_HOME="$WOLTSPACE_HOME_DIR/.hermes"
     mkdir -p "$HERMES_HOME"
 
-    # The lodge owns this file and rewrites it every start, so the skills path
-    # follows the wolt if its folder moves. (For now: per-wolt overrides merged
-    # on top would be the next step.) Settings:
-    #   skills.external_dirs   - the wolt's synced skills (woltspace + its own)
-    #   memory.*               - off: a wolt's memory lives in wolt/memory/
-    #   display.busy_input_mode - queue: a message that arrives while Hermes is
-    #                             working waits for the turn to end instead of
-    #                             interrupting it (Hermes' default)
+    # --- Hermes config layering -------------------------------------------
+    # The generated $HERMES_HOME/config.yaml is rewritten every start, so the
+    # skills path follows the wolt if its folder moves.
+    #
+    #   WOLTSPACE_HERMES_BASE   - optional path to a base config.yaml or a
+    #                             Hermes profile dir whose config.yaml is the
+    #                             base layer (e.g. the locked Hermes base
+    #                             layer or the brain profile). Woltspace's own
+    #                             keys merge on top and win on conflict.
+    #                             Unset => behaviour identical to upstream
+    #                             (woltspace's own keys only).
+    #   WOLTSPACE_HERMES_MODEL  - optional per-wolt model override, written as
+    #                             model.default (woltspace key wins over base).
+    #   WOLTSPACE_HERMES_ENV_PASSTHROUGH - comma-separated secret names (e.g.
+    #                             LITELLM_MASTER_KEY) that may reach Hermes
+    #                             through the environment only. Never written
+    #                             into config.yaml.
+    #
     # YAML single quotes: only a ' needs escaping (doubled), so any path is safe.
     SKILLS_DIR="$WOLTSPACE_HOME_DIR/.claude/skills"
     Q="'"
     SKILLS_YAML="$Q${SKILLS_DIR//$Q/$Q$Q}$Q"
+
     # rm first: never write through a link planted at either path.
     rm -f "$HERMES_HOME/config.yaml"
-    cat > "$HERMES_HOME/config.yaml" <<EOF
+
+    # Woltspace's own keys (the fixed harness settings).
+    cat > "$HERMES_HOME/config.woltspace.yaml" <<EOF
 # Written by woltspace (whermes) on every session start. Edits are replaced.
 skills:
   external_dirs: [$SKILLS_YAML]
@@ -53,6 +66,73 @@ memory:
 display:
   busy_input_mode: queue
 EOF
+
+    BASE="${WOLTSPACE_HERMES_BASE:-}"
+    MODEL="${WOLTSPACE_HERMES_MODEL:-}"
+    PASSTHROUGH="${WOLTSPACE_HERMES_ENV_PASSTHROUGH:-}"
+
+    if [ -n "$BASE" ]; then
+    # Base layer present: deep-merge base + woltspace's own keys (woltspace
+    # wins), then apply any per-wolt model override. Needs PyYAML.
+    MERGE_BIN=""
+    if [ -n "${WOLTSPACE_PYTHON:-}" ] && [ -x "$WOLTSPACE_PYTHON" ]; then
+        if "$WOLTSPACE_PYTHON" -c 'import yaml' 2>/dev/null; then
+            MERGE_BIN="$WOLTSPACE_PYTHON"
+        fi
+    fi
+    if [ -z "$MERGE_BIN" ] && command -v woltspace-python >/dev/null 2>&1; then
+        if woltspace-python -c 'import yaml' 2>/dev/null; then
+            MERGE_BIN="woltspace-python"
+        fi
+    fi
+    if [ -z "$MERGE_BIN" ] && command -v python3 >/dev/null 2>&1; then
+        if python3 -c 'import yaml' 2>/dev/null; then
+            MERGE_BIN="python3"
+        fi
+    fi
+    if [ -z "$MERGE_BIN" ]; then
+        echo "whermes: WOLTSPACE_HERMES_BASE set but no python with PyYAML found" >&2
+        exit 1
+    fi
+    MERGE_ARGS=()
+    [ -n "$MODEL" ] && MERGE_ARGS=(--model "$MODEL")
+    "$MERGE_BIN" "$(cd "$(dirname "$0")" && pwd)/../lib/whermes_merge.py" \
+        "$BASE" "$HERMES_HOME/config.woltspace.yaml" "$HERMES_HOME/config.yaml" "${MERGE_ARGS[@]}"
+    rm -f "$HERMES_HOME/config.woltspace.yaml"
+    else
+    # No base layer: behaviour identical to upstream.
+    if [ -n "$MODEL" ]; then
+        TMP="$HERMES_HOME/config.yaml.tmp"
+        {
+            grep -v '^model:' "$HERMES_HOME/config.woltspace.yaml" || true
+            printf 'model:\n  default: %s\n' "$MODEL"
+        } > "$TMP"
+        mv "$TMP" "$HERMES_HOME/config.woltspace.yaml"
+    fi
+    mv "$HERMES_HOME/config.woltspace.yaml" "$HERMES_HOME/config.yaml"
+    fi
+
+    # Secrets reach Hermes through the environment only, never through files.
+    # Pass through the allowlisted names that are actually set.
+    if [ -n "$PASSTHROUGH" ]; then
+        IFS=',' read -ra _names <<< "$PASSTHROUGH"
+        for _name in "${_names[@]}"; do
+            _name="${_name#"${_name%%[![:space:]]*}"}"   # ltrim
+            _name="${_name%"${_name##*[![:space:]]}"}"   # rtrim
+            [ -n "$_name" ] || continue
+            case "$_name" in
+                LITELLM_MASTER_KEY|OPENROUTER_API_KEY|ANTHROPIC_API_KEY)
+                    if [ -n "${!_name:-}" ]; then
+                        export "$_name=${!_name}"
+                    fi
+                    ;;
+                *)
+                    echo "whermes: refusing to pass through secret '$_name' (not in allowlist)" >&2
+                    exit 1
+                    ;;
+            esac
+        done
+    fi
 
     # Hermes seeds a default SOUL.md ("You are Hermes Agent ...") as the
     # primary identity when the file is missing. Write the wolt's own first;
